@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from config import AppConfig
 from extractor.models import ExtractionResult, ReceiverFields
 from extractor.ocr_utils import image_to_dataframe
 from extractor.parsers import truncate_text
+from extractor.reporting import build_app_report
 from extractor.pdf_utils import (
     PDFProcessingError,
     extract_page_text,
@@ -204,7 +206,7 @@ class BatchProcessor:
         return result
 
     def _export_results(self, results: list[ExtractionResult]) -> None:
-        """Write Excel and review CSV outputs."""
+        """Write Excel, review CSV, and app-friendly JSON outputs."""
         columns = [
             "pdf_file_name",
             "receiver_name",
@@ -224,11 +226,17 @@ class BatchProcessor:
 
         excel_path = self.config.output_dir / self.config.output.excel_file_name
         review_csv_path = self.config.output_dir / self.config.output.review_csv_name
+        app_report_path = self.config.output_dir / self.config.output.app_report_file_name
 
         with pd.ExcelWriter(excel_path, engine="openpyxl") as writer:
             dataframe.to_excel(writer, sheet_name="results", index=False)
             review_df.to_excel(writer, sheet_name="review", index=False)
 
         review_df.to_csv(review_csv_path, index=False, encoding="utf-8-sig")
+        app_report_path.write_text(
+            json.dumps(build_app_report(results), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
         self.logger.info("Excel output written to %s", excel_path)
         self.logger.info("Review CSV written to %s", review_csv_path)
+        self.logger.info("App report written to %s", app_report_path)

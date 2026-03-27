@@ -92,7 +92,29 @@ Outputs are written to:
 
 - `output/receiver_extraction_results.xlsx`
 - `output/receiver_extraction_review.csv`
+- `output/receiver_extraction_report.json`
 - `output/logs/extraction.log`
+
+## Flutter Desktop App
+
+A Windows Flutter desktop app is included in:
+
+```text
+irsaliye_app/
+```
+
+The app runs the Python extractor and presents a plain-language summary for each document, such as:
+
+- `Ready to use`
+- `Needs a quick check`
+- `Needs attention`
+
+Run it from the `irsaliye_app/` folder after installing Flutter dependencies:
+
+```powershell
+flutter pub get
+flutter run -d windows
+```
 
 ## Output Schema
 

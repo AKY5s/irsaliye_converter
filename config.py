@@ -74,6 +74,7 @@ class OutputConfig:
 
     excel_file_name: str = "receiver_extraction_results.xlsx"
     review_csv_name: str = "receiver_extraction_review.csv"
+    app_report_file_name: str = "receiver_extraction_report.json"
     log_file_name: str = "extraction.log"
 
 

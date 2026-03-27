@@ -1,0 +1,21 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Local input samples
+input/*.pdf
+
+# Extractor outputs
+output/*.xlsx
+output/*.csv
+output/logs/*.log
+output/~$*.xlsx
+
+# Flutter app build artifacts
+irsaliye_app/.dart_tool/
+irsaliye_app/.flutter-plugins-dependencies
+irsaliye_app/.pub/
+irsaliye_app/build/
+irsaliye_app/windows/flutter/ephemeral/
+irsaliye_app/windows/flutter/generated_*.cmake
+irsaliye_app/windows/flutter/generated_plugin_registrant.*
