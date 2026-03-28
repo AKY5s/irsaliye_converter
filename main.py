@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 
 from config import AppConfig, DEFAULT_CONFIG
@@ -48,10 +49,12 @@ def parse_args() -> argparse.Namespace:
 
 def build_config(args: argparse.Namespace) -> AppConfig:
     """Create a runtime config based on CLI arguments."""
+    started_at = datetime.now(timezone.utc)
+    run_output_dir = BatchProcessor.build_run_directory(args.output_dir, started_at)
     return AppConfig(
         input_dir=args.input_dir,
-        output_dir=args.output_dir,
-        log_dir=args.output_dir / "logs",
+        output_dir=run_output_dir,
+        log_dir=run_output_dir / "logs",
         ocr=DEFAULT_CONFIG.ocr.__class__(
             language=args.ocr_lang,
             dpi=DEFAULT_CONFIG.ocr.dpi,

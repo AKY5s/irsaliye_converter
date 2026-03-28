@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable, Optional
+from uuid import uuid4
 
 import pandas as pd
 
 from config import AppConfig
-from extractor.models import ExtractionResult, ReceiverFields
+from extractor.models import BatchRun, ExtractionResult, ReceiverFields, RunArtifacts
 from extractor.ocr_utils import image_to_dataframe
 from extractor.parsers import truncate_text
-from extractor.reporting import build_app_report
+from extractor.reporting import build_batch_report
 from extractor.pdf_utils import (
     PDFProcessingError,
     extract_page_text,
@@ -26,12 +29,26 @@ from extractor.pdf_utils import (
 from extractor.template_extractor import parse_native_receiver_fields, parse_ocr_receiver_fields
 from extractor.validators import evaluate_fields
 
+ProgressCallback = Callable[[dict[str, object]], None]
+
 
 class BatchProcessor:
     """Process a directory of PDFs and export structured extraction results."""
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        *,
+        generate_csv: bool = True,
+        progress_callback: Optional[ProgressCallback] = None,
+        run_id: Optional[str] = None,
+        started_at: Optional[datetime] = None,
+    ) -> None:
         self.config = config
+        self.generate_csv = generate_csv
+        self.progress_callback = progress_callback
+        self.run_id = run_id or uuid4().hex
+        self.started_at = started_at or datetime.now(timezone.utc)
         self._ensure_directories()
         self.logger = self._configure_logging()
 
@@ -41,9 +58,10 @@ class BatchProcessor:
         self.config.log_dir.mkdir(parents=True, exist_ok=True)
 
     def _configure_logging(self) -> logging.Logger:
-        logger = logging.getLogger("irsaliye_converter")
+        logger = logging.getLogger(f"irsaliye_converter.{self.run_id}")
         logger.setLevel(logging.INFO)
         logger.handlers.clear()
+        logger.propagate = False
 
         formatter = logging.Formatter(
             "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
@@ -61,23 +79,68 @@ class BatchProcessor:
         logger.addHandler(console_handler)
         return logger
 
-    def run(self) -> None:
+    @classmethod
+    def build_run_directory(cls, output_root: Path, started_at: Optional[datetime] = None) -> Path:
+        """Return a timestamped output directory for a single batch run."""
+        timestamp = (started_at or datetime.now(timezone.utc)).astimezone().strftime(
+            "%Y-%m-%d_%H-%M-%S"
+        )
+        return output_root / timestamp
+
+    def _emit(self, event: str, **payload: object) -> None:
+        if self.progress_callback is None:
+            return
+        self.progress_callback({"event": event, "runId": self.run_id, **payload})
+
+    def run(self) -> BatchRun:
         """Run batch extraction for all PDFs in the input directory."""
         pdf_files = list(iter_pdfs(self.config.input_dir))
+        total_files = len(pdf_files)
+        self._emit(
+            "run_started",
+            inputFolder=str(self.config.input_dir),
+            outputFolder=str(self.config.output_dir),
+            totalFiles=total_files,
+            processedFiles=0,
+        )
+
         if not pdf_files:
             self.logger.warning("No PDF files found in %s", self.config.input_dir)
-            self._export_results([])
-            return
+            run = self._export_results([])
+            self._emit("run_finished", report=build_batch_report(run))
+            return run
 
-        results = [self._process_single_pdf(pdf_path) for pdf_path in pdf_files]
-        self._export_results(results)
-        success_count = sum(result.status == "success" for result in results)
+        results: list[ExtractionResult] = []
+        for index, pdf_path in enumerate(pdf_files, start=1):
+            self._emit(
+                "file_started",
+                fileName=pdf_path.name,
+                filePath=str(pdf_path),
+                index=index,
+                totalFiles=total_files,
+            )
+            result = self._process_single_pdf(pdf_path)
+            results.append(result)
+            self._emit(
+                "file_finished",
+                fileName=result.pdf_file_name,
+                index=index,
+                totalFiles=total_files,
+                processedFiles=index,
+                status=result.status,
+                reviewRequired=result.review_required,
+                document=result.to_report_document(),
+            )
+
+        run = self._export_results(results)
         self.logger.info(
             "Finished processing %s PDF(s). Successful: %s, review required: %s",
             len(results),
-            success_count,
+            run.success_count,
             sum(result.review_required for result in results),
         )
+        self._emit("run_finished", report=build_batch_report(run))
+        return run
 
     def _process_single_pdf(self, pdf_path: Path) -> ExtractionResult:
         """Process a single PDF and return a structured result."""
@@ -123,11 +186,10 @@ class BatchProcessor:
                         ocr_fields=ocr_fields,
                         ocr_block=ocr_block,
                     )
-                    method = "mixed"
                     return self._finalize_result(
                         result=result,
                         fields=chosen_fields,
-                        extraction_method=method,
+                        extraction_method="mixed",
                         raw_text=chosen_block,
                         notes=native_notes + ocr_notes + chosen_notes,
                         confidence=max(native_score, ocr_score, chosen_score),
@@ -205,8 +267,8 @@ class BatchProcessor:
         result.raw_text_snippet = truncate_text(raw_text)
         return result
 
-    def _export_results(self, results: list[ExtractionResult]) -> None:
-        """Write Excel, review CSV, and app-friendly JSON outputs."""
+    def _export_results(self, results: list[ExtractionResult]) -> BatchRun:
+        """Write Excel, optional CSV, and app-friendly JSON outputs."""
         columns = [
             "pdf_file_name",
             "receiver_name",
@@ -225,18 +287,57 @@ class BatchProcessor:
         review_df = dataframe[dataframe["review_required"] == True].copy()  # noqa: E712
 
         excel_path = self.config.output_dir / self.config.output.excel_file_name
+        review_excel_path = self.config.output_dir / self.config.output.review_excel_name
         review_csv_path = self.config.output_dir / self.config.output.review_csv_name
         app_report_path = self.config.output_dir / self.config.output.app_report_file_name
+        log_path = self.config.log_dir / self.config.output.log_file_name
 
         with pd.ExcelWriter(excel_path, engine="openpyxl") as writer:
             dataframe.to_excel(writer, sheet_name="results", index=False)
             review_df.to_excel(writer, sheet_name="review", index=False)
+        with pd.ExcelWriter(review_excel_path, engine="openpyxl") as writer:
+            review_df.to_excel(writer, sheet_name="review", index=False)
 
-        review_df.to_csv(review_csv_path, index=False, encoding="utf-8-sig")
+        csv_path: Optional[Path] = None
+        if self.generate_csv:
+            review_df.to_csv(review_csv_path, index=False, encoding="utf-8-sig")
+            csv_path = review_csv_path
+
+        completed_at = datetime.now(timezone.utc)
+        success_count = sum(result.status == "success" for result in results)
+        partial_count = sum(result.status == "partial" for result in results)
+        failed_count = sum(result.status == "failed" for result in results)
+
+        run = BatchRun(
+            run_id=self.run_id,
+            started_at=self.started_at.isoformat(),
+            completed_at=completed_at.isoformat(),
+            input_folder=self.config.input_dir,
+            output_folder=self.config.output_dir,
+            total_files=len(results),
+            processed_files=len(results),
+            success_count=success_count,
+            partial_count=partial_count,
+            failed_count=failed_count,
+            artifacts=RunArtifacts(
+                excel_path=excel_path,
+                csv_path=csv_path,
+                review_path=review_excel_path,
+                log_path=log_path,
+                report_path=app_report_path,
+            ),
+            documents=results,
+        )
+
         app_report_path.write_text(
-            json.dumps(build_app_report(results), ensure_ascii=False, indent=2),
+            json.dumps(build_batch_report(run), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         self.logger.info("Excel output written to %s", excel_path)
-        self.logger.info("Review CSV written to %s", review_csv_path)
+        self.logger.info("Review file written to %s", review_excel_path)
+        if csv_path:
+            self.logger.info("Review CSV written to %s", csv_path)
+        else:
+            self.logger.info("Review CSV generation disabled for this run.")
         self.logger.info("App report written to %s", app_report_path)
+        return run

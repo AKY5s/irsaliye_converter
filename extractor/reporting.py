@@ -1,16 +1,14 @@
-"""User-friendly reporting helpers for the desktop app."""
+"""Reporting helpers for app-facing batch contracts."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
-from extractor.models import ExtractionResult
+from extractor.models import BatchRun, ExtractionResult
 
 
-def _friendly_status(status: str, review_required: bool) -> str:
-    if status == "success" and not review_required:
+def _friendly_status(result: ExtractionResult) -> str:
+    if result.status == "success" and not result.review_required:
         return "Ready to use"
-    if status == "partial":
+    if result.status == "partial":
         return "Needs a quick check"
     return "Needs attention"
 
@@ -54,37 +52,22 @@ def _confidence_label(score: float) -> str:
     return "Low"
 
 
-def build_app_report(results: list[ExtractionResult]) -> dict[str, object]:
-    """Create a UI-oriented report that avoids debug-heavy raw fields."""
-    ready_count = sum(result.status == "success" and not result.review_required for result in results)
-    quick_check_count = sum(result.status == "partial" for result in results)
-    attention_count = len(results) - ready_count - quick_check_count
-
+def build_batch_report(run: BatchRun) -> dict[str, object]:
+    """Create the stable app-facing report with presentation hints."""
+    report = run.to_report_dict()
     documents = []
-    for result in results:
-        documents.append(
+    for result in run.documents:
+        document = result.to_report_document()
+        document.update(
             {
-                "fileName": result.pdf_file_name,
-                "receiverName": result.receiver_name or "Not found",
-                "receiverAddress": result.receiver_address or "Not found",
-                "receiverPhone": result.receiver_phone or "Not found",
-                "statusLabel": _friendly_status(result.status, result.review_required),
-                "summary": _friendly_summary(result),
+                "statusLabel": _friendly_status(result),
+                "summaryText": _friendly_summary(result),
                 "nextStep": _next_step(result),
-                "confidenceLabel": _confidence_label(result.confidence_score),
-                "confidenceScore": result.confidence_score,
                 "methodLabel": _friendly_method(result.extraction_method),
+                "confidenceLabel": _confidence_label(result.confidence_score),
                 "readyForUse": result.status == "success" and not result.review_required,
             }
         )
-
-    return {
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
-        "summary": {
-            "totalDocuments": len(results),
-            "readyToUse": ready_count,
-            "needsQuickCheck": quick_check_count,
-            "needsAttention": attention_count,
-        },
-        "documents": documents,
-    }
+        documents.append(document)
+    report["documents"] = documents
+    return report
